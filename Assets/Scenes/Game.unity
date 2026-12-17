@@ -391,7 +391,7 @@ Light:
     m_Type: 2
     m_Resolution: -1
     m_CustomResolution: -1
-    m_Strength: 1
+    m_Strength: 0
     m_Bias: 0.05
     m_NormalBias: 0.4
     m_NearPlane: 0.2
@@ -510,6 +510,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::BlockOut.Unity.BoardView
   baseLitMaterial: {fileID: 2100000, guid: 389bdc5a30efffd48b3ae23ce181e419, type: 2}
+  blockLitMaterial: {fileID: 2100000, guid: 4e24ddd14bd7ea64bbc45faa94032a6d, type: 2}
+  pickupStencilMaskMaterial: {fileID: 2100000, guid: 90b546e9f143d1b4aa8d9a4540adcd9f, type: 2}
+  pickupOutlineMaterial: {fileID: 2100000, guid: c37190da069f3cb40989e51a6dd67572, type: 2}
+  gateArrowMaterial: {fileID: 2100000, guid: d5b0b9739b8ce874eaade30955872cd1, type: 2}
 --- !u!4 &687798469
 Transform:
   m_ObjectHideFlags: 0

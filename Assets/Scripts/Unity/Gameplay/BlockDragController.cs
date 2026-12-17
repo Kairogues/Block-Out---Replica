@@ -239,6 +239,7 @@ namespace BlockOut.Unity
 
                 _isDragEngaged = true;
                 _candidateBlockView.SetBoardPositionImmediate(_candidateBlockView.CurrentBoardPosition);
+                _candidateBlockView.SetPickupHighlighted(true);
             }
 
             if (!_session.IsDragging || _session.ActiveDragBlockId != _candidateBlockId)
@@ -300,6 +301,11 @@ namespace BlockOut.Unity
         private void CancelTracking(bool settleBlock)
         {
             int blockId = _candidateBlockId;
+            if (_candidateBlockView != null)
+            {
+                _candidateBlockView.SetPickupHighlighted(false);
+            }
+
             if (_isDragEngaged && _session != null)
             {
                 _session.EndDrag();

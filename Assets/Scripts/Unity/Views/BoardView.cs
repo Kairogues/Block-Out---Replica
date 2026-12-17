@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using BlockOut.Logic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace BlockOut.Unity
 {
@@ -12,19 +13,37 @@ namespace BlockOut.Unity
         public const float OuterWallThickness = 0.45f;
         private const float FloorDepth = 0.25f;
 
+        [Header("Materials")]
         [SerializeField] private Material baseLitMaterial;
+        [SerializeField] private Material blockLitMaterial;
+        [SerializeField] private Material pickupStencilMaskMaterial;
+        [SerializeField] private Material pickupOutlineMaterial;
+        [SerializeField] private Material gateArrowMaterial;
 
         private readonly Dictionary<int, BlockView> _blockViews = new Dictionary<int, BlockView>();
+        private readonly Dictionary<int, GateView> _gateViews = new Dictionary<int, GateView>();
         private readonly List<Material> _runtimeMaterials = new List<Material>();
         private readonly Dictionary<BlockColor, Material> _blockColorMaterials = new Dictionary<BlockColor, Material>();
+        private readonly Dictionary<BlockColor, Material> _gateColorMaterials = new Dictionary<BlockColor, Material>();
+
+        private Material _resolvedStencilMaskMaterial;
+        private Material _resolvedPickupOutlineMaterial;
+        private Material _resolvedGateArrowMaterial;
+
+        private Mesh _beveledCellMesh;
+        private Mesh _gateArrowMesh;
+        private Mesh _particleCubeMesh;
 
         private GameSession _session;
         private ColorPalette _palette;
         private Transform _staticRoot;
+        private Transform _gatesRoot;
         private Transform _blocksRoot;
+        private Transform _vfxRoot;
         private Bounds _framingBounds;
 
         public Bounds FramingBounds => _framingBounds;
+        public int GateViewCount => _gateViews.Count;
 
         public void BindSession(GameSession session, ColorPalette palette)
         {
@@ -40,8 +59,10 @@ namespace BlockOut.Unity
             }
 
             EnsureContainers();
+            EnsureSharedMeshes();
             BuildMaterials();
             BuildStaticBoard();
+            BuildGates();
             BuildBlocks();
             ComputeFramingBounds();
 
@@ -54,10 +75,16 @@ namespace BlockOut.Unity
             return _blockViews.TryGetValue(blockId, out blockView);
         }
 
+        public bool TryGetGateView(int gateIndex, out GateView gateView)
+        {
+            return _gateViews.TryGetValue(gateIndex, out gateView);
+        }
+
         private void OnDestroy()
         {
             UnsubscribeSession();
             DisposeRuntimeMaterials();
+            DisposeSharedMeshes();
         }
 
         private void UnsubscribeSession()
@@ -74,9 +101,60 @@ namespace BlockOut.Unity
 
         private void HandleBlockExited(int blockId, int gateIndex, Vector2Int exitAnchor)
         {
-            if (_blockViews.TryGetValue(blockId, out BlockView view) && view != null)
+            if (!_blockViews.TryGetValue(blockId, out BlockView blockView) || blockView == null)
             {
-                view.MarkExited();
+                return;
+            }
+
+            _gateViews.TryGetValue(gateIndex, out GateView gateView);
+            SpawnGateExitCubeBurst(gateView, blockView, exitAnchor);
+
+            blockView.BeginGateExit(
+                gateView,
+                exitAnchor,
+                transform,
+                WallVisualInset,
+                OuterWallThickness,
+                HandleBlockExitAnimationComplete);
+        }
+
+        private void HandleBlockExitAnimationComplete(BlockView exitedBlockView)
+        {
+            if (exitedBlockView == null || _session == null)
+            {
+                return;
+            }
+
+            TryRetractClearedColorGates(exitedBlockView.BlockColor);
+        }
+
+        private void TryRetractClearedColorGates(BlockColor color)
+        {
+            BoardState board = _session.Board;
+            for (int i = 0; i < board.BlockCount; i++)
+            {
+                if (!board.IsBlockExited(i) && board.GetBlockColor(i) == color)
+                {
+                    return;
+                }
+            }
+
+            foreach (KeyValuePair<int, BlockView> kvp in _blockViews)
+            {
+                BlockView view = kvp.Value;
+                if (view != null && view.BlockColor == color && view.IsExitAnimating)
+                {
+                    return;
+                }
+            }
+
+            foreach (KeyValuePair<int, GateView> kvp in _gateViews)
+            {
+                GateView gate = kvp.Value;
+                if (gate != null && gate.GateColor == color && !gate.IsRetracted && !gate.IsRetracting)
+                {
+                    gate.BeginRetract(GateView.DefaultRetractDuration);
+                }
             }
         }
 
@@ -87,8 +165,26 @@ namespace BlockOut.Unity
                 return;
             }
 
-            ClearChildren(_blocksRoot);
+            if (_vfxRoot != null)
+            {
+                ClearChildren(_vfxRoot);
+            }
+
+            if (_blocksRoot != null)
+            {
+                ClearChildren(_blocksRoot);
+            }
+
             _blockViews.Clear();
+
+            foreach (KeyValuePair<int, GateView> kvp in _gateViews)
+            {
+                if (kvp.Value != null)
+                {
+                    kvp.Value.ResetVisualImmediate();
+                }
+            }
+
             BuildBlocks();
         }
 
@@ -101,11 +197,43 @@ namespace BlockOut.Unity
                 _staticRoot = staticGo.transform;
             }
 
+            if (_gatesRoot == null)
+            {
+                GameObject gatesGo = new GameObject("Gates");
+                gatesGo.transform.SetParent(transform, false);
+                _gatesRoot = gatesGo.transform;
+            }
+
             if (_blocksRoot == null)
             {
                 GameObject blocksGo = new GameObject("Blocks");
                 blocksGo.transform.SetParent(transform, false);
                 _blocksRoot = blocksGo.transform;
+            }
+
+            if (_vfxRoot == null)
+            {
+                GameObject vfxGo = new GameObject("Vfx");
+                vfxGo.transform.SetParent(transform, false);
+                _vfxRoot = vfxGo.transform;
+            }
+        }
+
+        private void EnsureSharedMeshes()
+        {
+            if (_beveledCellMesh == null)
+            {
+                _beveledCellMesh = ProceduralBoardMeshes.CreateBeveledCellMesh();
+            }
+
+            if (_gateArrowMesh == null)
+            {
+                _gateArrowMesh = ProceduralBoardMeshes.CreateGateArrowMesh();
+            }
+
+            if (_particleCubeMesh == null)
+            {
+                _particleCubeMesh = ProceduralBoardMeshes.CreateUnitCubeMesh();
             }
         }
 
@@ -116,31 +244,60 @@ namespace BlockOut.Unity
                 ClearChildren(_staticRoot);
             }
 
+            if (_gatesRoot != null)
+            {
+                ClearChildren(_gatesRoot);
+            }
+
             if (_blocksRoot != null)
             {
                 ClearChildren(_blocksRoot);
             }
 
+            if (_vfxRoot != null)
+            {
+                ClearChildren(_vfxRoot);
+            }
+
             _blockViews.Clear();
+            _gateViews.Clear();
             _blockColorMaterials.Clear();
+            _gateColorMaterials.Clear();
+            _resolvedStencilMaskMaterial = null;
+            _resolvedPickupOutlineMaterial = null;
+            _resolvedGateArrowMaterial = null;
             DisposeRuntimeMaterials();
         }
 
         private void BuildMaterials()
         {
-            Material template = ResolveBaseMaterial();
+            Material baseTemplate = ResolveBaseMaterial();
+            Material blockTemplate = ResolveBlockMaterial(baseTemplate);
 
             foreach (BlockColor blockColor in System.Enum.GetValues(typeof(BlockColor)))
             {
                 Color c = _palette != null ? _palette.GetColor(blockColor) : ColorPalette.GetFallbackColor(blockColor);
-                _blockColorMaterials[blockColor] = CreateRuntimeMaterial(template, c, smoothness: 0.35f);
+                _blockColorMaterials[blockColor] = CreateRuntimeMaterial(blockTemplate, c, smoothness: 0.35f);
+                _gateColorMaterials[blockColor] = CreateRuntimeMaterial(baseTemplate, c, smoothness: 0.30f);
             }
+
+            _resolvedStencilMaskMaterial = ResolveOptionalShaderMaterial(
+                pickupStencilMaskMaterial,
+                "BlockOut/PickupStencilMask",
+                Color.white);
+
+            _resolvedPickupOutlineMaterial = ResolveOptionalShaderMaterial(
+                pickupOutlineMaterial,
+                "BlockOut/PickupOutline",
+                Color.white);
+
+            Color arrowColor = _palette != null ? _palette.GateArrowColor : ColorPalette.DefaultGateArrowColor;
+            _resolvedGateArrowMaterial = CreateUnlitMaterial(gateArrowMaterial, arrowColor);
         }
 
         private void BuildStaticBoard()
         {
             BoardState board = _session.Board;
-            LevelData level = _session.Level;
             int width = board.Width;
             int height = board.Height;
 
@@ -148,12 +305,10 @@ namespace BlockOut.Unity
             Color floorColor = _palette != null ? _palette.BoardFloorColor : ColorPalette.DefaultBoardFloorColor;
             Color cellColor = _palette != null ? _palette.CellSurfaceColor : ColorPalette.DefaultCellSurfaceColor;
             Color wallColor = _palette != null ? _palette.WallColor : ColorPalette.DefaultWallColor;
-            Color arrowColor = _palette != null ? _palette.GateArrowColor : ColorPalette.DefaultGateArrowColor;
 
-            Material floorMat = CreateRuntimeMaterial(template, floorColor, smoothness: 0.1f);
-            Material cellMat = CreateRuntimeMaterial(template, cellColor, smoothness: 0.15f);
-            Material wallMat = CreateRuntimeMaterial(template, wallColor, smoothness: 0.2f);
-            Material arrowMat = CreateRuntimeMaterial(template, arrowColor, smoothness: 0.1f);
+            Material floorMat = CreateRuntimeMaterial(template, floorColor, smoothness: 0.08f);
+            Material cellMat = CreateRuntimeMaterial(template, cellColor, smoothness: 0.16f);
+            Material wallMat = CreateRuntimeMaterial(template, wallColor, smoothness: 0.20f);
 
             float floorSpanX = width + (OuterWallThickness + WallVisualInset) * 2f;
             float floorSpanZ = height + (OuterWallThickness + WallVisualInset) * 2f;
@@ -178,11 +333,7 @@ namespace BlockOut.Unity
                     }
                     else
                     {
-                        CreateStaticBox(
-                            $"Cell_{x}_{y}",
-                            new Vector3(x + 0.5f, 0.005f, y + 0.5f),
-                            new Vector3(0.92f, 0.01f, 0.92f),
-                            cellMat);
+                        CreateBeveledCell(x, y, cellMat);
                     }
                 }
             }
@@ -214,74 +365,40 @@ namespace BlockOut.Unity
                 new Vector3(width + WallVisualInset + halfThick, WallHeight * 0.5f, height * 0.5f),
                 new Vector3(OuterWallThickness, WallHeight, innerSpanZ),
                 wallMat);
-
-            IReadOnlyList<GateEntry> gates = level.Gates;
-            if (gates != null)
-            {
-                for (int i = 0; i < gates.Count; i++)
-                {
-                    BuildGateVisual(i, gates[i], arrowMat);
-                }
-            }
         }
 
-        private void BuildGateVisual(int gateIndex, GateEntry gate, Material arrowMat)
+        private void BuildGates()
         {
-            if (gate == null || gate.Span < 1)
+            IReadOnlyList<GateEntry> gates = _session.Level.Gates;
+            if (gates == null)
             {
                 return;
             }
 
-            Material gateMat = _blockColorMaterials.TryGetValue(gate.Color, out Material mat) ? mat : null;
-            float gateHeight = WallHeight + 0.01f;
-            float gateThickness = OuterWallThickness + 0.02f;
-            float gateLength = gate.Span - 0.04f;
-            float outwardDist = 0.5f + WallVisualInset + OuterWallThickness * 0.5f;
-
-            Vector2Int outwardStep = gate.OutwardDirection.ToOutwardStep();
-            Vector2Int spanStep = gate.OutwardDirection.ToSpanStep();
-            bool isVerticalGate = gate.OutwardDirection.IsVerticalGate();
-
-            Vector2 anchorCenter = new Vector2(gate.AnchorCell.x + 0.5f, gate.AnchorCell.y + 0.5f);
-            Vector2 spanMidpoint = anchorCenter + new Vector2(spanStep.x, spanStep.y) * ((gate.Span - 1) * 0.5f);
-            Vector2 gateCenter2D = spanMidpoint + new Vector2(outwardStep.x, outwardStep.y) * outwardDist;
-
-            Vector3 center = new Vector3(gateCenter2D.x, gateHeight * 0.5f, gateCenter2D.y);
-            Vector3 scale = isVerticalGate
-                ? new Vector3(gateLength, gateHeight, gateThickness)
-                : new Vector3(gateThickness, gateHeight, gateLength);
-            Vector3 arrowForward = new Vector3(outwardStep.x, 0f, outwardStep.y);
-
-            CreateStaticBox($"Gate_{gateIndex}_{gate.Color}", center, scale, gateMat);
-
-            GameObject arrowRoot = new GameObject($"GateArrow_{gateIndex}");
-            arrowRoot.transform.SetParent(_staticRoot, false);
-            arrowRoot.transform.localPosition = new Vector3(center.x, gateHeight + 0.01f, center.z);
-            arrowRoot.transform.localRotation = Quaternion.LookRotation(arrowForward, Vector3.up);
-
-            CreateChevronArm(arrowRoot.transform, "WingL", new Vector3(-0.06f, 0f, 0f), -45f, arrowMat);
-            CreateChevronArm(arrowRoot.transform, "WingR", new Vector3(0.06f, 0f, 0f), 45f, arrowMat);
-        }
-
-        private void CreateChevronArm(Transform parent, string armName, Vector3 localPos, float yAngle, Material mat)
-        {
-            GameObject arm = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            arm.name = armName;
-            arm.transform.SetParent(parent, false);
-            arm.transform.localPosition = localPos;
-            arm.transform.localRotation = Quaternion.Euler(0f, yAngle, 0f);
-            arm.transform.localScale = new Vector3(0.22f, 0.02f, 0.06f);
-
-            Collider col = arm.GetComponent<Collider>();
-            if (col != null)
+            for (int i = 0; i < gates.Count; i++)
             {
-                Destroy(col);
-            }
+                GateEntry gate = gates[i];
+                if (gate == null || gate.Span < 1)
+                {
+                    continue;
+                }
 
-            MeshRenderer renderer = arm.GetComponent<MeshRenderer>();
-            if (renderer != null && mat != null)
-            {
-                renderer.sharedMaterial = mat;
+                GameObject gateGo = new GameObject($"Gate_{i}_{gate.Color}");
+                gateGo.transform.SetParent(_gatesRoot, false);
+
+                GateView view = gateGo.AddComponent<GateView>();
+                Material gateMat = _gateColorMaterials.TryGetValue(gate.Color, out Material mat) ? mat : null;
+                view.Initialize(
+                    i,
+                    gate,
+                    WallHeight,
+                    WallVisualInset,
+                    OuterWallThickness,
+                    gateMat,
+                    _gateArrowMesh,
+                    _resolvedGateArrowMaterial);
+
+                _gateViews[i] = view;
             }
         }
 
@@ -301,9 +418,98 @@ namespace BlockOut.Unity
 
                 BlockView view = blockGo.AddComponent<BlockView>();
                 Material mat = _blockColorMaterials.TryGetValue(entry.Color, out Material found) ? found : null;
-                view.Initialize(blockId, entry, mat, BlockHeight);
+                view.Initialize(
+                    blockId,
+                    entry,
+                    mat,
+                    _resolvedStencilMaskMaterial,
+                    _resolvedPickupOutlineMaterial,
+                    BlockHeight);
+
                 _blockViews[blockId] = view;
             }
+        }
+
+        private void SpawnGateExitCubeBurst(GateView gateView, BlockView blockView, Vector2Int exitAnchor)
+        {
+            if (gateView == null || blockView == null || _vfxRoot == null)
+            {
+                return;
+            }
+
+            Vector3 burstLocalPos = blockView.GetExitBurstCenterLocal(gateView, exitAnchor, WallHeight, WallVisualInset);
+            float spanCells = Mathf.Max(1f, blockView.GetSpanAlongGate(gateView.OutwardDirection));
+            int burstCount = Mathf.Clamp(Mathf.RoundToInt(14 + spanCells * 6f), 16, 30);
+
+            GameObject burstGo = new GameObject($"ExitBurst_{blockView.BlockId}_{blockView.BlockColor}");
+            burstGo.transform.SetParent(_vfxRoot, false);
+            burstGo.transform.localPosition = burstLocalPos;
+            burstGo.transform.localRotation = Quaternion.LookRotation(gateView.OutwardLocalDir, Vector3.up);
+
+            ParticleSystem ps = burstGo.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = ps.main;
+            main.playOnAwake = false;
+            main.loop = false;
+            main.duration = 0.55f;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.28f, 0.48f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(2.2f, 4.6f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.085f, 0.165f);
+            main.startRotation3D = true;
+            main.startRotationX = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            main.startRotationY = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            main.startRotationZ = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            main.gravityModifier = 1.45f;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.stopAction = ParticleSystemStopAction.Destroy;
+
+            var emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 0f;
+            emission.SetBursts(new[]
+            {
+                new ParticleSystem.Burst(0f, (short)burstCount)
+            });
+
+            var shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Box;
+            shape.scale = new Vector3(spanCells * 0.78f, BlockHeight * 0.45f, 0.12f);
+
+            var velocity = ps.velocityOverLifetime;
+            velocity.enabled = true;
+            velocity.space = ParticleSystemSimulationSpace.Local;
+            velocity.x = new ParticleSystem.MinMaxCurve(-0.9f, 0.9f);
+            velocity.y = new ParticleSystem.MinMaxCurve(1.4f, 3.2f);
+            velocity.z = new ParticleSystem.MinMaxCurve(0.4f, 1.8f);
+
+            var rotOverLife = ps.rotationOverLifetime;
+            rotOverLife.enabled = true;
+            rotOverLife.separateAxes = true;
+            rotOverLife.x = new ParticleSystem.MinMaxCurve(-8f, 8f);
+            rotOverLife.y = new ParticleSystem.MinMaxCurve(-8f, 8f);
+            rotOverLife.z = new ParticleSystem.MinMaxCurve(-8f, 8f);
+
+            var sizeOverLife = ps.sizeOverLifetime;
+            sizeOverLife.enabled = true;
+            AnimationCurve shrinkCurve = new AnimationCurve(
+                new Keyframe(0f, 1f),
+                new Keyframe(0.55f, 0.85f),
+                new Keyframe(1f, 0f));
+            sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, shrinkCurve);
+
+            ParticleSystemRenderer psr = burstGo.GetComponent<ParticleSystemRenderer>();
+            psr.renderMode = ParticleSystemRenderMode.Mesh;
+            psr.mesh = _particleCubeMesh;
+            psr.shadowCastingMode = ShadowCastingMode.Off;
+            psr.receiveShadows = false;
+            if (_gateColorMaterials.TryGetValue(blockView.BlockColor, out Material colorMat))
+            {
+                psr.sharedMaterial = colorMat;
+            }
+
+            ps.Play();
         }
 
         private void ComputeFramingBounds()
@@ -315,6 +521,21 @@ namespace BlockOut.Unity
             Vector3 center = (min + max) * 0.5f;
             Vector3 size = max - min;
             _framingBounds = new Bounds(transform.TransformPoint(center), size);
+        }
+
+        private void CreateBeveledCell(int x, int y, Material cellMat)
+        {
+            GameObject cellGo = new GameObject($"Cell_{x}_{y}");
+            cellGo.transform.SetParent(_staticRoot, false);
+            cellGo.transform.localPosition = new Vector3(x + 0.5f, 0f, y + 0.5f);
+
+            MeshFilter mf = cellGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = _beveledCellMesh;
+
+            MeshRenderer mr = cellGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = cellMat;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = true;
         }
 
         private GameObject CreateStaticBox(string objName, Vector3 localPos, Vector3 localScale, Material material)
@@ -358,6 +579,82 @@ namespace BlockOut.Unity
             return mat;
         }
 
+        private Material ResolveBlockMaterial(Material fallbackTemplate)
+        {
+            if (blockLitMaterial != null)
+            {
+                return blockLitMaterial;
+            }
+
+            Shader blockShader = Shader.Find("BlockOut/BlockLit");
+            if (blockShader != null)
+            {
+                Material mat = new Material(blockShader);
+                _runtimeMaterials.Add(mat);
+                return mat;
+            }
+
+            return fallbackTemplate;
+        }
+
+        private Material ResolveOptionalShaderMaterial(Material serializedMat, string shaderName, Color tint)
+        {
+            if (serializedMat != null)
+            {
+                return serializedMat;
+            }
+
+            Shader shader = Shader.Find(shaderName);
+            if (shader == null)
+            {
+                shader = Shader.Find("Universal Render Pipeline/Unlit");
+            }
+
+            Material mat = new Material(shader);
+            if (mat.HasProperty("_BaseColor"))
+            {
+                mat.SetColor("_BaseColor", tint);
+            }
+            else if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", tint);
+            }
+
+            _runtimeMaterials.Add(mat);
+            return mat;
+        }
+
+        private Material CreateUnlitMaterial(Material template, Color color)
+        {
+            Material mat;
+            if (template != null)
+            {
+                mat = new Material(template);
+            }
+            else
+            {
+                Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+                if (unlit == null)
+                {
+                    unlit = Shader.Find("Unlit/Color");
+                }
+
+                mat = new Material(unlit);
+            }
+
+            if (mat.HasProperty("_BaseColor"))
+            {
+                mat.SetColor("_BaseColor", color);
+            }
+            else if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", color);
+            }
+
+            _runtimeMaterials.Add(mat);
+            return mat;
+        }
+
         private Material CreateRuntimeMaterial(Material template, Color color, float smoothness)
         {
             Material mat = new Material(template);
@@ -390,6 +687,27 @@ namespace BlockOut.Unity
             }
 
             _runtimeMaterials.Clear();
+        }
+
+        private void DisposeSharedMeshes()
+        {
+            if (_beveledCellMesh != null)
+            {
+                Destroy(_beveledCellMesh);
+                _beveledCellMesh = null;
+            }
+
+            if (_gateArrowMesh != null)
+            {
+                Destroy(_gateArrowMesh);
+                _gateArrowMesh = null;
+            }
+
+            if (_particleCubeMesh != null)
+            {
+                Destroy(_particleCubeMesh);
+                _particleCubeMesh = null;
+            }
         }
 
         private static void ClearChildren(Transform parent)
