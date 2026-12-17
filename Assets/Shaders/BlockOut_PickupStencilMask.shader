@@ -16,7 +16,7 @@ Shader "BlockOut/PickupStencilMask"
 
             Cull Back
             ZWrite Off
-            ZTest LEqual
+            ZTest Always
             ColorMask 0
 
             Stencil

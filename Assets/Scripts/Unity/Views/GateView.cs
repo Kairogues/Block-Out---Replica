@@ -1,12 +1,13 @@
 using BlockOut.Logic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace BlockOut.Unity
 {
     /// <summary>
     /// Visual representation of a single boundary Gate: Wall-flush colored border segment,
-    /// crisp outward white triangles/arrows, and smooth retraction back into the neutral Wall
-    /// once all Blocks of its Color finish exiting.
+    /// crisp outward white triangles/arrows, and smooth outward shutter retraction back into
+    /// the continuous neutral Wall once all Blocks of its Color finish exiting.
     /// </summary>
     public sealed class GateView : MonoBehaviour
     {
@@ -18,7 +19,8 @@ namespace BlockOut.Unity
         private Transform _bodyTransform;
         private Transform _arrowsRoot;
         private Vector3 _initialBodyScale;
-        private Vector3 _retractedBodyScale;
+        private Vector3 _initialBodyLocalPos;
+        private Vector3 _outerEdgeAnchorLocalPos;
         private bool _isVerticalGate;
 
         private bool _isRetracting;
@@ -88,16 +90,13 @@ namespace BlockOut.Unity
             _initialBodyScale = _isVerticalGate
                 ? new Vector3(gateLength, gateHeight, gateThickness)
                 : new Vector3(gateThickness, gateHeight, gateLength);
-
-            float retractedThickness = Mathf.Max(0.05f, outerWallThickness - 0.04f);
-            _retractedBodyScale = _isVerticalGate
-                ? new Vector3(gateLength - 0.02f, 0.02f, retractedThickness)
-                : new Vector3(retractedThickness, 0.02f, gateLength - 0.02f);
+            _initialBodyLocalPos = new Vector3(0f, gateHeight * 0.5f, 0f);
+            _outerEdgeAnchorLocalPos = _initialBodyLocalPos + OutwardLocalDir * (gateThickness * 0.5f);
 
             GameObject bodyGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
             bodyGo.name = "GateBody";
             bodyGo.transform.SetParent(transform, false);
-            bodyGo.transform.localPosition = new Vector3(0f, gateHeight * 0.5f, 0f);
+            bodyGo.transform.localPosition = _initialBodyLocalPos;
             bodyGo.transform.localScale = _initialBodyScale;
             _bodyTransform = bodyGo.transform;
 
@@ -136,7 +135,7 @@ namespace BlockOut.Unity
 
                 MeshRenderer mr = arrowGo.AddComponent<MeshRenderer>();
                 mr.sharedMaterial = arrowMaterial;
-                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.shadowCastingMode = ShadowCastingMode.Off;
                 mr.receiveShadows = false;
             }
         }
@@ -168,7 +167,7 @@ namespace BlockOut.Unity
             if (_bodyTransform != null)
             {
                 _bodyTransform.localScale = _initialBodyScale;
-                _bodyTransform.localPosition = new Vector3(0f, _initialBodyScale.y * 0.5f, 0f);
+                _bodyTransform.localPosition = _initialBodyLocalPos;
             }
 
             if (_arrowsRoot != null)
@@ -193,7 +192,7 @@ namespace BlockOut.Unity
 
             if (_arrowsRoot != null)
             {
-                float arrowScale = Mathf.Clamp01(1f - t / 0.35f);
+                float arrowScale = Mathf.Clamp01(1f - smooth / 0.45f);
                 _arrowsRoot.localScale = Vector3.one * arrowScale;
                 if (arrowScale <= 0.001f && _arrowsRoot.gameObject.activeSelf)
                 {
@@ -203,17 +202,22 @@ namespace BlockOut.Unity
 
             if (_bodyTransform != null)
             {
-                // Tuck thickness inside the neutral wall early so no side face Z-fights while sinking
-                float thicknessT = Mathf.Clamp01(smooth / 0.70f);
-                float currentHeight = Mathf.Lerp(_initialBodyScale.y, _retractedBodyScale.y, smooth);
+                // Retract smoothly outward into the outer perimeter over the full 0.2s duration,
+                // progressively revealing the continuous neutral Wall underneath from inner edge outward.
+                float remainingFrac = Mathf.Max(0.001f, 1f - smooth);
+                Vector3 scale = _initialBodyScale;
+                if (_isVerticalGate)
+                {
+                    scale.z = _initialBodyScale.z * remainingFrac;
+                }
+                else
+                {
+                    scale.x = _initialBodyScale.x * remainingFrac;
+                }
 
-                Vector3 scale = new Vector3(
-                    Mathf.Lerp(_initialBodyScale.x, _retractedBodyScale.x, thicknessT),
-                    currentHeight,
-                    Mathf.Lerp(_initialBodyScale.z, _retractedBodyScale.z, thicknessT));
-
+                float halfRemainingThickness = (_isVerticalGate ? scale.z : scale.x) * 0.5f;
                 _bodyTransform.localScale = scale;
-                _bodyTransform.localPosition = new Vector3(0f, currentHeight * 0.5f, 0f);
+                _bodyTransform.localPosition = _outerEdgeAnchorLocalPos - OutwardLocalDir * halfRemainingThickness;
             }
 
             if (t >= 1f)

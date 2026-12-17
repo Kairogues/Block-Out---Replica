@@ -147,7 +147,7 @@ namespace BlockOut.Unity
 
         /// <summary>
         /// Builds three co-aligned meshes for a Block from its Cell offsets:
-        /// 1. bodyMesh: fused solid extruded polyomino with inset outer perimeter and zero internal seams.
+        /// 1. bodyMesh: fused solid extruded Block with inset outer perimeter and zero internal seams.
         /// 2. topMaskMesh: exact top-face silhouette for foreground pickup stencil masking.
         /// 3. outlineRimMesh: slightly wider silhouette tucked directly behind the top face.
         /// </summary>
@@ -167,11 +167,11 @@ namespace BlockOut.Unity
             float clampedInset = Mathf.Clamp(outerInset, 0.01f, 0.25f);
             float outlineInset = Mathf.Clamp(clampedInset - outlineExpansion, 0.005f, clampedInset - 0.005f);
 
-            bool[,] subGrid = BuildFilledSubGrid(cellSet, minX, minY, spanX, spanY);
+            bool[,] cellSubdivisions = BuildFilledCellSubdivisions(cellSet, minX, minY, spanX, spanY);
 
-            bodyMesh = BuildExtrudedSubGridMesh(
+            bodyMesh = BuildExtrudedBlockMesh(
                 "FusedBlockBody",
-                subGrid,
+                cellSubdivisions,
                 minX,
                 minY,
                 spanX,
@@ -181,21 +181,21 @@ namespace BlockOut.Unity
                 topY: height,
                 includeSidesAndBottom: true);
 
-            topMaskMesh = BuildExtrudedSubGridMesh(
+            topMaskMesh = BuildExtrudedBlockMesh(
                 "BlockTopStencilMask",
-                subGrid,
+                cellSubdivisions,
                 minX,
                 minY,
                 spanX,
                 spanY,
                 clampedInset,
                 bottomY: height,
-                topY: height + 0.0005f,
+                topY: height,
                 includeSidesAndBottom: false);
 
-            outlineRimMesh = BuildExtrudedSubGridMesh(
+            outlineRimMesh = BuildExtrudedBlockMesh(
                 "BlockPickupOutlineRim",
-                subGrid,
+                cellSubdivisions,
                 minX,
                 minY,
                 spanX,
@@ -242,7 +242,7 @@ namespace BlockOut.Unity
             return set;
         }
 
-        private static bool[,] BuildFilledSubGrid(
+        private static bool[,] BuildFilledCellSubdivisions(
             HashSet<Vector2Int> cellSet,
             int minX,
             int minY,
@@ -301,7 +301,7 @@ namespace BlockOut.Unity
             return filled;
         }
 
-        private static Mesh BuildExtrudedSubGridMesh(
+        private static Mesh BuildExtrudedBlockMesh(
             string meshName,
             bool[,] filled,
             int minX,

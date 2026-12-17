@@ -63,7 +63,7 @@ namespace BlockOut.Unity
         {
             CleanupExitClipMaterial();
             CleanupMeshes();
-            _colliders.Clear();
+            CleanupExistingVisualsAndColliders();
 
             BlockId = blockId;
             BlockColor = entry.Color;
@@ -230,23 +230,16 @@ namespace BlockOut.Unity
             ApplyExitClipPlane(gate, boardTransform);
         }
 
-        public void MarkExitedImmediate()
+        public void CancelExitAnimation()
         {
-            if (IsExited && !_isExitAnimating)
-            {
-                return;
-            }
-
-            IsExited = true;
             _isSettling = false;
             _isExitAnimating = false;
             _onExitAnimationComplete = null;
             SetPickupHighlighted(false);
-            DisableColliders();
-            gameObject.SetActive(false);
+            CleanupExitClipMaterial();
         }
 
-        public Vector3 GetExitBurstCenterLocal(GateView gate, Vector2Int exitAnchor, float boardWallHeight, float wallVisualInset)
+        public Vector3 GetExitBurstCenterLocal(GateView gate, Vector2Int exitAnchor, float boardWallHeight)
         {
             if (gate == null)
             {
@@ -410,6 +403,28 @@ namespace BlockOut.Unity
                     _colliders[i].enabled = false;
                 }
             }
+        }
+
+        private void CleanupExistingVisualsAndColliders()
+        {
+            for (int i = 0; i < _colliders.Count; i++)
+            {
+                if (_colliders[i] != null)
+                {
+                    Destroy(_colliders[i]);
+                }
+            }
+
+            _colliders.Clear();
+
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Destroy(transform.GetChild(i).gameObject);
+            }
+
+            _bodyRenderer = null;
+            _pickupStencilMaskGo = null;
+            _pickupOutlineRimGo = null;
         }
 
         private void CleanupMeshes()

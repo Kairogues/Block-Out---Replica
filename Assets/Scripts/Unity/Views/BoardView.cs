@@ -26,6 +26,7 @@ namespace BlockOut.Unity
         private readonly Dictionary<BlockColor, Material> _blockColorMaterials = new Dictionary<BlockColor, Material>();
         private readonly Dictionary<BlockColor, Material> _gateColorMaterials = new Dictionary<BlockColor, Material>();
 
+        private Material _resolvedBaseMaterial;
         private Material _resolvedStencilMaskMaterial;
         private Material _resolvedPickupOutlineMaterial;
         private Material _resolvedGateArrowMaterial;
@@ -170,6 +171,7 @@ namespace BlockOut.Unity
                 ClearChildren(_vfxRoot);
             }
 
+            CancelActiveBlockViews();
             if (_blocksRoot != null)
             {
                 ClearChildren(_blocksRoot);
@@ -239,6 +241,8 @@ namespace BlockOut.Unity
 
         private void ClearVisuals()
         {
+            CancelActiveBlockViews();
+
             if (_staticRoot != null)
             {
                 ClearChildren(_staticRoot);
@@ -263,22 +267,34 @@ namespace BlockOut.Unity
             _gateViews.Clear();
             _blockColorMaterials.Clear();
             _gateColorMaterials.Clear();
+            _resolvedBaseMaterial = null;
             _resolvedStencilMaskMaterial = null;
             _resolvedPickupOutlineMaterial = null;
             _resolvedGateArrowMaterial = null;
             DisposeRuntimeMaterials();
         }
 
+        private void CancelActiveBlockViews()
+        {
+            foreach (KeyValuePair<int, BlockView> kvp in _blockViews)
+            {
+                if (kvp.Value != null)
+                {
+                    kvp.Value.CancelExitAnimation();
+                }
+            }
+        }
+
         private void BuildMaterials()
         {
-            Material baseTemplate = ResolveBaseMaterial();
-            Material blockTemplate = ResolveBlockMaterial(baseTemplate);
+            _resolvedBaseMaterial = ResolveBaseMaterial();
+            Material blockTemplate = ResolveBlockMaterial(_resolvedBaseMaterial);
 
             foreach (BlockColor blockColor in System.Enum.GetValues(typeof(BlockColor)))
             {
                 Color c = _palette != null ? _palette.GetColor(blockColor) : ColorPalette.GetFallbackColor(blockColor);
                 _blockColorMaterials[blockColor] = CreateRuntimeMaterial(blockTemplate, c, smoothness: 0.35f);
-                _gateColorMaterials[blockColor] = CreateRuntimeMaterial(baseTemplate, c, smoothness: 0.30f);
+                _gateColorMaterials[blockColor] = CreateRuntimeMaterial(_resolvedBaseMaterial, c, smoothness: 0.30f);
             }
 
             _resolvedStencilMaskMaterial = ResolveOptionalShaderMaterial(
@@ -301,7 +317,7 @@ namespace BlockOut.Unity
             int width = board.Width;
             int height = board.Height;
 
-            Material template = ResolveBaseMaterial();
+            Material template = _resolvedBaseMaterial != null ? _resolvedBaseMaterial : ResolveBaseMaterial();
             Color floorColor = _palette != null ? _palette.BoardFloorColor : ColorPalette.DefaultBoardFloorColor;
             Color cellColor = _palette != null ? _palette.CellSurfaceColor : ColorPalette.DefaultCellSurfaceColor;
             Color wallColor = _palette != null ? _palette.WallColor : ColorPalette.DefaultWallColor;
@@ -437,7 +453,7 @@ namespace BlockOut.Unity
                 return;
             }
 
-            Vector3 burstLocalPos = blockView.GetExitBurstCenterLocal(gateView, exitAnchor, WallHeight, WallVisualInset);
+            Vector3 burstLocalPos = blockView.GetExitBurstCenterLocal(gateView, exitAnchor, WallHeight);
             float spanCells = Mathf.Max(1f, blockView.GetSpanAlongGate(gateView.OutwardDirection));
             int burstCount = Mathf.Clamp(Mathf.RoundToInt(14 + spanCells * 6f), 16, 30);
 
@@ -574,6 +590,11 @@ namespace BlockOut.Unity
                 urpLit = Shader.Find("Standard");
             }
 
+            if (urpLit == null)
+            {
+                return null;
+            }
+
             Material mat = new Material(urpLit);
             _runtimeMaterials.Add(mat);
             return mat;
@@ -610,16 +631,13 @@ namespace BlockOut.Unity
                 shader = Shader.Find("Universal Render Pipeline/Unlit");
             }
 
-            Material mat = new Material(shader);
-            if (mat.HasProperty("_BaseColor"))
+            if (shader == null)
             {
-                mat.SetColor("_BaseColor", tint);
-            }
-            else if (mat.HasProperty("_Color"))
-            {
-                mat.SetColor("_Color", tint);
+                return _resolvedBaseMaterial;
             }
 
+            Material mat = new Material(shader);
+            ApplyColorProperty(mat, tint);
             _runtimeMaterials.Add(mat);
             return mat;
         }
@@ -639,33 +657,28 @@ namespace BlockOut.Unity
                     unlit = Shader.Find("Unlit/Color");
                 }
 
+                if (unlit == null)
+                {
+                    return _resolvedBaseMaterial;
+                }
+
                 mat = new Material(unlit);
             }
 
-            if (mat.HasProperty("_BaseColor"))
-            {
-                mat.SetColor("_BaseColor", color);
-            }
-            else if (mat.HasProperty("_Color"))
-            {
-                mat.SetColor("_Color", color);
-            }
-
+            ApplyColorProperty(mat, color);
             _runtimeMaterials.Add(mat);
             return mat;
         }
 
         private Material CreateRuntimeMaterial(Material template, Color color, float smoothness)
         {
+            if (template == null)
+            {
+                return null;
+            }
+
             Material mat = new Material(template);
-            if (mat.HasProperty("_BaseColor"))
-            {
-                mat.SetColor("_BaseColor", color);
-            }
-            else if (mat.HasProperty("_Color"))
-            {
-                mat.SetColor("_Color", color);
-            }
+            ApplyColorProperty(mat, color);
 
             if (mat.HasProperty("_Smoothness"))
             {
@@ -674,6 +687,23 @@ namespace BlockOut.Unity
 
             _runtimeMaterials.Add(mat);
             return mat;
+        }
+
+        private static void ApplyColorProperty(Material mat, Color color)
+        {
+            if (mat == null)
+            {
+                return;
+            }
+
+            if (mat.HasProperty("_BaseColor"))
+            {
+                mat.SetColor("_BaseColor", color);
+            }
+            else if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", color);
+            }
         }
 
         private void DisposeRuntimeMaterials()

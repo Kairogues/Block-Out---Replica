@@ -17,6 +17,26 @@ Shader "BlockOut/BlockLit"
             "Queue" = "Geometry"
         }
 
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+        CBUFFER_START(UnityPerMaterial)
+            half4 _BaseColor;
+            half _Smoothness;
+            float _ClipEnabled;
+            float4 _ClipPlane;
+        CBUFFER_END
+
+        void ApplyExitClipPlane(float3 positionWS)
+        {
+            if (_ClipEnabled > 0.5)
+            {
+                float signedDist = dot(positionWS, _ClipPlane.xyz) + _ClipPlane.w;
+                clip(signedDist);
+            }
+        }
+        ENDHLSL
+
         Pass
         {
             Name "ForwardLit"
@@ -31,10 +51,7 @@ Shader "BlockOut/BlockLit"
             #pragma fragment Frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
-            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
-            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
             struct Attributes
@@ -51,13 +68,6 @@ Shader "BlockOut/BlockLit"
                 float4 shadowCoord : TEXCOORD2;
             };
 
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half _Smoothness;
-                float _ClipEnabled;
-                float4 _ClipPlane;
-            CBUFFER_END
-
             Varyings Vert(Attributes input)
             {
                 Varyings output;
@@ -73,11 +83,7 @@ Shader "BlockOut/BlockLit"
 
             half4 Frag(Varyings input) : SV_Target
             {
-                if (_ClipEnabled > 0.5)
-                {
-                    float signedDist = dot(input.positionWS, _ClipPlane.xyz) + _ClipPlane.w;
-                    clip(signedDist);
-                }
+                ApplyExitClipPlane(input.positionWS);
 
                 float3 normalWS = normalize(input.normalWS);
                 float3 viewDirWS = GetWorldSpaceNormalizeViewDir(input.positionWS);
@@ -102,20 +108,7 @@ Shader "BlockOut/BlockLit"
                 half spec = pow(saturate(dot(normalWS, halfDir)), specPower) * _Smoothness * 0.35;
                 half3 specular = mainLight.color * (spec * attenuation);
 
-                half3 color = ambient + diffuse + specular;
-
-                #ifdef _ADDITIONAL_LIGHTS
-                uint additionalCount = GetAdditionalLightsCount();
-                for (uint i = 0u; i < additionalCount; i++)
-                {
-                    Light addLight = GetAdditionalLight(i, input.positionWS);
-                    half addNdotL = saturate(dot(normalWS, addLight.direction));
-                    half addAtten = addLight.distanceAttenuation * addLight.shadowAttenuation;
-                    color += _BaseColor.rgb * addLight.color * (addNdotL * addAtten);
-                }
-                #endif
-
-                return half4(color, 1.0);
+                return half4(ambient + diffuse + specular, 1.0);
             }
             ENDHLSL
         }
@@ -134,7 +127,6 @@ Shader "BlockOut/BlockLit"
             #pragma vertex ShadowVert
             #pragma fragment ShadowFrag
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
             float3 _LightDirection;
@@ -151,13 +143,6 @@ Shader "BlockOut/BlockLit"
                 float3 positionWS : TEXCOORD0;
             };
 
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half _Smoothness;
-                float _ClipEnabled;
-                float4 _ClipPlane;
-            CBUFFER_END
-
             Varyings ShadowVert(Attributes input)
             {
                 Varyings output;
@@ -166,21 +151,16 @@ Shader "BlockOut/BlockLit"
                 output.positionWS = positionWS;
                 output.positionCS = TransformWorldToHClip(ApplyShadowBias(positionWS, normalWS, _LightDirection));
                 #if UNITY_REVERSED_Z
-                output.positionCS.z = min(output.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+                output.positionCS.z = min(output.positionCS.z, UNITY_NEAR_CLIP_VALUE * output.positionCS.w);
                 #else
-                output.positionCS.z = max(output.positionCS.z, UNITY_NEAR_CLIP_VALUE);
+                output.positionCS.z = max(output.positionCS.z, UNITY_NEAR_CLIP_VALUE * output.positionCS.w);
                 #endif
                 return output;
             }
 
             half4 ShadowFrag(Varyings input) : SV_Target
             {
-                if (_ClipEnabled > 0.5)
-                {
-                    float signedDist = dot(input.positionWS, _ClipPlane.xyz) + _ClipPlane.w;
-                    clip(signedDist);
-                }
-
+                ApplyExitClipPlane(input.positionWS);
                 return 0;
             }
             ENDHLSL
@@ -199,8 +179,6 @@ Shader "BlockOut/BlockLit"
             #pragma vertex DepthVert
             #pragma fragment DepthFrag
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-
             struct Attributes
             {
                 float4 positionOS : POSITION;
@@ -212,13 +190,6 @@ Shader "BlockOut/BlockLit"
                 float3 positionWS : TEXCOORD0;
             };
 
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half _Smoothness;
-                float _ClipEnabled;
-                float4 _ClipPlane;
-            CBUFFER_END
-
             Varyings DepthVert(Attributes input)
             {
                 Varyings output;
@@ -229,12 +200,7 @@ Shader "BlockOut/BlockLit"
 
             half DepthFrag(Varyings input) : SV_Target
             {
-                if (_ClipEnabled > 0.5)
-                {
-                    float signedDist = dot(input.positionWS, _ClipPlane.xyz) + _ClipPlane.w;
-                    clip(signedDist);
-                }
-
+                ApplyExitClipPlane(input.positionWS);
                 return input.positionCS.z;
             }
             ENDHLSL
@@ -252,8 +218,6 @@ Shader "BlockOut/BlockLit"
             #pragma vertex DepthNormVert
             #pragma fragment DepthNormFrag
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-
             struct Attributes
             {
                 float4 positionOS : POSITION;
@@ -267,13 +231,6 @@ Shader "BlockOut/BlockLit"
                 float3 normalWS : TEXCOORD1;
             };
 
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half _Smoothness;
-                float _ClipEnabled;
-                float4 _ClipPlane;
-            CBUFFER_END
-
             Varyings DepthNormVert(Attributes input)
             {
                 Varyings output;
@@ -285,12 +242,7 @@ Shader "BlockOut/BlockLit"
 
             half4 DepthNormFrag(Varyings input) : SV_Target
             {
-                if (_ClipEnabled > 0.5)
-                {
-                    float signedDist = dot(input.positionWS, _ClipPlane.xyz) + _ClipPlane.w;
-                    clip(signedDist);
-                }
-
+                ApplyExitClipPlane(input.positionWS);
                 return half4(normalize(input.normalWS), 0.0);
             }
             ENDHLSL
