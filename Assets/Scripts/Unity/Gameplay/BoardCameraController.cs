@@ -17,6 +17,7 @@ namespace BlockOut.Unity
         private bool _hasBounds;
         private int _lastScreenWidth;
         private int _lastScreenHeight;
+        private Rect _lastSafeArea;
 
         private void Awake()
         {
@@ -42,7 +43,9 @@ namespace BlockOut.Unity
                 return;
             }
 
-            if (Screen.width != _lastScreenWidth || Screen.height != _lastScreenHeight)
+            if (Screen.width != _lastScreenWidth ||
+                Screen.height != _lastScreenHeight ||
+                Screen.safeArea != _lastSafeArea)
             {
                 ApplyFraming();
             }
@@ -57,10 +60,22 @@ namespace BlockOut.Unity
 
             _lastScreenWidth = Screen.width;
             _lastScreenHeight = Screen.height;
+            _lastSafeArea = Screen.safeArea;
 
             float aspect = _lastScreenHeight > 0
                 ? (float)_lastScreenWidth / _lastScreenHeight
                 : (_camera.aspect > 0f ? _camera.aspect : 9f / 16f);
+
+            // Factor hardware Screen.safeArea insets (notches/cutouts) into viewport margins
+            float safeLeft = _lastScreenWidth > 0 ? _lastSafeArea.xMin / _lastScreenWidth : 0f;
+            float safeRight = _lastScreenWidth > 0 ? (_lastScreenWidth - _lastSafeArea.xMax) / _lastScreenWidth : 0f;
+            float safeBottom = _lastScreenHeight > 0 ? _lastSafeArea.yMin / _lastScreenHeight : 0f;
+            float safeTop = _lastScreenHeight > 0 ? (_lastScreenHeight - _lastSafeArea.yMax) / _lastScreenHeight : 0f;
+
+            float effectiveTop = Mathf.Clamp(safeTop + topHudSafeMargin, 0f, 0.45f);
+            float effectiveBottom = Mathf.Clamp(Mathf.Max(safeBottom, bottomSafeMargin), 0f, 0.30f);
+            float effectiveLeft = Mathf.Clamp(Mathf.Max(safeLeft, horizontalSafeMargin), 0f, 0.30f);
+            float effectiveRight = Mathf.Clamp(Mathf.Max(safeRight, horizontalSafeMargin), 0f, 0.30f);
 
             _camera.orthographic = true;
             Quaternion rotation = Quaternion.Euler(pitchDegrees, 0f, 0f);
@@ -104,8 +119,8 @@ namespace BlockOut.Unity
             float spanX = Mathf.Max(0.1f, maxX - minX);
             float spanY = Mathf.Max(0.1f, maxY - minY);
 
-            float usableVertical = Mathf.Clamp(1f - topHudSafeMargin - bottomSafeMargin, 0.2f, 1f);
-            float usableHorizontal = Mathf.Clamp(1f - horizontalSafeMargin * 2f, 0.2f, 1f);
+            float usableVertical = Mathf.Clamp(1f - effectiveTop - effectiveBottom, 0.2f, 1f);
+            float usableHorizontal = Mathf.Clamp(1f - effectiveLeft - effectiveRight, 0.2f, 1f);
 
             float sizeForVertical = (spanY * 0.5f) / usableVertical;
             float sizeForHorizontal = (spanX * 0.5f) / (Mathf.Max(0.1f, aspect) * usableHorizontal);
@@ -113,14 +128,14 @@ namespace BlockOut.Unity
 
             _camera.orthographicSize = orthoSize;
 
-            // Center horizontally and align vertical center with usable viewport region (respecting top HUD safe margin)
             float centerX = (minX + maxX) * 0.5f;
             float centerY = (minY + maxY) * 0.5f;
-            float verticalShift = (topHudSafeMargin - bottomSafeMargin) * orthoSize;
+            float horizontalShift = (effectiveRight - effectiveLeft) * orthoSize * aspect;
+            float verticalShift = (effectiveTop - effectiveBottom) * orthoSize;
 
             float centerForward = Vector3.Dot(_framedBounds.center, camForward);
             Vector3 cameraPos =
-                camRight * centerX +
+                camRight * (centerX + horizontalShift) +
                 camUp * (centerY + verticalShift) +
                 camForward * (centerForward - cameraDistance);
 

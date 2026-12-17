@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using BlockOut.Unity;
 using UnityEngine;
 
 namespace BlockOut.Logic
@@ -83,8 +82,6 @@ namespace BlockOut.Logic
 
             Vector2Int originalAnchor = Board.GetBlockAnchor(blockId);
 
-            // Walk shortest orthogonal path (including startAnchor at index 0 for pre-aligned engaged drags)
-            // and evaluate Gate exits at every Cell along the path.
             for (int i = 0; i < _pathBuffer.Count; i++)
             {
                 Vector2Int stepAnchor = _pathBuffer[i];
@@ -113,6 +110,18 @@ namespace BlockOut.Logic
         public void EndDrag()
         {
             ActiveDragBlockId = -1;
+        }
+
+        public bool TryGetActiveBlockAnchor(int blockId, out Vector2Int anchor)
+        {
+            if (Board.IsValidBlockId(blockId) && !Board.IsBlockExited(blockId))
+            {
+                anchor = Board.GetBlockAnchor(blockId);
+                return true;
+            }
+
+            anchor = Vector2Int.zero;
+            return false;
         }
 
         public void Tick(float deltaTime)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using BlockOut.Unity;
 using UnityEngine;
 
 namespace BlockOut.Logic
@@ -96,29 +95,6 @@ namespace BlockOut.Logic
 
                 StampBlock(blockId, _blockAnchors[blockId]);
             }
-        }
-
-        private BoardState(BoardState source)
-        {
-            Level = source.Level;
-            Width = source.Width;
-            Height = source.Height;
-            BlockCount = source.BlockCount;
-            ExitedCount = source.ExitedCount;
-
-            _walls = source._walls; // Static per LevelData
-            _blockOffsets = source._blockOffsets; // Static per LevelData
-            _blockColors = source._blockColors; // Static per LevelData
-            _initialFreezeCounts = source._initialFreezeCounts; // Static per LevelData
-
-            _occupancy = (int[])source._occupancy.Clone();
-            _blockAnchors = (Vector2Int[])source._blockAnchors.Clone();
-            _blockExited = (bool[])source._blockExited.Clone();
-        }
-
-        public BoardState Clone()
-        {
-            return new BoardState(this);
         }
 
         public bool IsInBounds(int x, int y)
@@ -226,19 +202,6 @@ namespace BlockOut.Logic
         {
             ValidateBlockId(blockId);
             return !_blockExited[blockId] && GetRemainingFreezeCount(blockId) == 0;
-        }
-
-        public bool HasRemainingBlocksOfColor(BlockColor color)
-        {
-            for (int blockId = 0; blockId < BlockCount; blockId++)
-            {
-                if (!_blockExited[blockId] && _blockColors[blockId] == color)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         public void SetBlockAnchor(int blockId, Vector2Int newAnchor)

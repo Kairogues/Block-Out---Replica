@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using BlockOut.Unity;
 using UnityEngine;
 
 namespace BlockOut.Logic
@@ -29,12 +28,7 @@ namespace BlockOut.Logic
                 int cx = candidateAnchor.x + offset.x;
                 int cy = candidateAnchor.y + offset.y;
 
-                if (!state.IsInBounds(cx, cy))
-                {
-                    return false;
-                }
-
-                if (state.IsSolidForBlock(cx, cy, blockId))
+                if (!state.IsInBounds(cx, cy) || state.IsSolidForBlock(cx, cy, blockId))
                 {
                     return false;
                 }
@@ -101,129 +95,66 @@ namespace BlockOut.Logic
             int offsetCount,
             GateEntry gate)
         {
-            Vector2Int dir = gate.OutwardDirection.ToOutwardStep();
-            bool isVerticalExit = gate.OutwardDirection.IsVerticalExit();
+            bool isVerticalGate = gate.OutwardDirection.IsVerticalGate();
+            Vector2Int outwardStep = gate.OutwardDirection.ToOutwardStep();
+            int outwardSign = isVerticalGate ? outwardStep.y : outwardStep.x;
+            int gateEdgeCoord = isVerticalGate ? gate.AnchorCell.y : gate.AnchorCell.x;
+            int spanMin = isVerticalGate ? gate.AnchorCell.x : gate.AnchorCell.y;
+            int spanMax = spanMin + gate.Span - 1;
 
-            if (isVerticalExit)
+            bool hasFlushCell = false;
+
+            for (int i = 0; i < offsetCount; i++)
             {
-                int spanMinX = gate.AnchorCell.x;
-                int spanMaxX = gate.AnchorCell.x + gate.Span - 1;
-                int gateY = gate.AnchorCell.y;
-                bool hasFlushCell = false;
+                Vector2Int cell = anchor + state.GetBlockOffset(blockId, i);
+                int perpCoord = isVerticalGate ? cell.x : cell.y;
+                int parallelCoord = isVerticalGate ? cell.y : cell.x;
 
-                for (int i = 0; i < offsetCount; i++)
-                {
-                    Vector2Int offset = state.GetBlockOffset(blockId, i);
-                    int cx = anchor.x + offset.x;
-                    int cy = anchor.y + offset.y;
-
-                    // Condition (4): Entire perpendicular footprint lies within Gate span
-                    if (cx < spanMinX || cx > spanMaxX)
-                    {
-                        return false;
-                    }
-
-                    // Guard: No Cell may lie strictly past the Gate edge in outwardDirection
-                    if (dir.y > 0 && cy > gateY)
-                    {
-                        return false;
-                    }
-
-                    if (dir.y < 0 && cy < gateY)
-                    {
-                        return false;
-                    }
-
-                    // Condition (3): At least one Cell is flush with the Gate edge
-                    if (cy == gateY)
-                    {
-                        hasFlushCell = true;
-                    }
-                }
-
-                if (!hasFlushCell)
+                // Condition (4): Entire perpendicular footprint lies within Gate span
+                if (perpCoord < spanMin || perpCoord > spanMax)
                 {
                     return false;
                 }
 
-                // Condition (5): Every Cell has an unobstructed straight-line path along outwardDirection to the Gate
-                for (int i = 0; i < offsetCount; i++)
-                {
-                    Vector2Int offset = state.GetBlockOffset(blockId, i);
-                    int cx = anchor.x + offset.x;
-                    int cy = anchor.y + offset.y;
-
-                    for (int stepY = cy + dir.y; dir.y > 0 ? stepY <= gateY : stepY >= gateY; stepY += dir.y)
-                    {
-                        if (!state.IsInBounds(cx, stepY) || state.IsSolidForBlock(cx, stepY, blockId))
-                        {
-                            return false;
-                        }
-                    }
-                }
-
-                return true;
-            }
-            else
-            {
-                int spanMinY = gate.AnchorCell.y;
-                int spanMaxY = gate.AnchorCell.y + gate.Span - 1;
-                int gateX = gate.AnchorCell.x;
-                bool hasFlushCell = false;
-
-                for (int i = 0; i < offsetCount; i++)
-                {
-                    Vector2Int offset = state.GetBlockOffset(blockId, i);
-                    int cx = anchor.x + offset.x;
-                    int cy = anchor.y + offset.y;
-
-                    // Condition (4): Entire perpendicular footprint lies within Gate span
-                    if (cy < spanMinY || cy > spanMaxY)
-                    {
-                        return false;
-                    }
-
-                    // Guard: No Cell may lie strictly past the Gate edge in outwardDirection
-                    if (dir.x > 0 && cx > gateX)
-                    {
-                        return false;
-                    }
-
-                    if (dir.x < 0 && cx < gateX)
-                    {
-                        return false;
-                    }
-
-                    // Condition (3): At least one Cell is flush with the Gate edge
-                    if (cx == gateX)
-                    {
-                        hasFlushCell = true;
-                    }
-                }
-
-                if (!hasFlushCell)
+                // Guard: No Cell may lie strictly past the Gate edge in outwardDirection
+                if ((parallelCoord - gateEdgeCoord) * outwardSign > 0)
                 {
                     return false;
                 }
 
-                // Condition (5): Every Cell has an unobstructed straight-line path along outwardDirection to the Gate
-                for (int i = 0; i < offsetCount; i++)
+                // Condition (3): At least one Cell is flush with the Gate edge
+                if (parallelCoord == gateEdgeCoord)
                 {
-                    Vector2Int offset = state.GetBlockOffset(blockId, i);
-                    int cx = anchor.x + offset.x;
-                    int cy = anchor.y + offset.y;
+                    hasFlushCell = true;
+                }
+            }
 
-                    for (int stepX = cx + dir.x; dir.x > 0 ? stepX <= gateX : stepX >= gateX; stepX += dir.x)
+            if (!hasFlushCell)
+            {
+                return false;
+            }
+
+            // Condition (5): Every Cell has an unobstructed straight-line path along outwardDirection to the Gate
+            for (int i = 0; i < offsetCount; i++)
+            {
+                Vector2Int cell = anchor + state.GetBlockOffset(blockId, i);
+                int parallelCoord = isVerticalGate ? cell.y : cell.x;
+
+                for (int step = parallelCoord + outwardSign;
+                     outwardSign > 0 ? step <= gateEdgeCoord : step >= gateEdgeCoord;
+                     step += outwardSign)
+                {
+                    int checkX = isVerticalGate ? cell.x : step;
+                    int checkY = isVerticalGate ? step : cell.y;
+
+                    if (!state.IsInBounds(checkX, checkY) || state.IsSolidForBlock(checkX, checkY, blockId))
                     {
-                        if (!state.IsInBounds(stepX, cy) || state.IsSolidForBlock(stepX, cy, blockId))
-                        {
-                            return false;
-                        }
+                        return false;
                     }
                 }
-
-                return true;
             }
+
+            return true;
         }
 
         public static bool TryFindShortestPath(
@@ -334,7 +265,6 @@ namespace BlockOut.Logic
                 return false;
             }
 
-            // Reconstruct path from target back to start, then reverse
             int trace = targetIdx;
             while (true)
             {

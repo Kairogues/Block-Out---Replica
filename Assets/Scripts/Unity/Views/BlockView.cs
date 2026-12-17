@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using BlockOut.Logic;
 using UnityEngine;
 
 namespace BlockOut.Unity
@@ -51,7 +52,6 @@ namespace BlockOut.Unity
                     blockMaterial,
                     addCollider: true);
 
-                // Fuse interior horizontal seam between adjacent cells of the same Block
                 if (offsetSet.Contains(new Vector2Int(offset.x + 1, offset.y)))
                 {
                     CreateSegment(
@@ -62,7 +62,6 @@ namespace BlockOut.Unity
                         addCollider: true);
                 }
 
-                // Fuse interior vertical seam between adjacent cells of the same Block
                 if (offsetSet.Contains(new Vector2Int(offset.x, offset.y + 1)))
                 {
                     CreateSegment(
@@ -73,7 +72,6 @@ namespace BlockOut.Unity
                         addCollider: true);
                 }
 
-                // Fill 2x2 interior corner if all 4 surrounding cells belong to this Block
                 if (offsetSet.Contains(new Vector2Int(offset.x + 1, offset.y)) &&
                     offsetSet.Contains(new Vector2Int(offset.x, offset.y + 1)) &&
                     offsetSet.Contains(new Vector2Int(offset.x + 1, offset.y + 1)))

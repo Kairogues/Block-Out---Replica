@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BlockOut.Unity
+namespace BlockOut.Logic
 {
     [Serializable]
     public class BlockEntry

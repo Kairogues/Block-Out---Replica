@@ -19,7 +19,6 @@ namespace BlockOut.Unity
         public ColorPalette ColorPalette => colorPalette;
         public GameSession Session { get; private set; }
         public int CurrentLevelIndex { get; private set; }
-        public bool IsTimerPaused { get; set; }
 
         private void Start()
         {
@@ -28,10 +27,7 @@ namespace BlockOut.Unity
 
         private void Update()
         {
-            if (Session != null && !IsTimerPaused)
-            {
-                Session.Tick(Time.deltaTime);
-            }
+            Session?.Tick(Time.deltaTime);
         }
 
         public void LoadLevel(int index)
@@ -63,7 +59,6 @@ namespace BlockOut.Unity
             }
 
             Session = new GameSession(levelData);
-            IsTimerPaused = false;
 
             if (boardView != null)
             {
@@ -83,21 +78,6 @@ namespace BlockOut.Unity
             {
                 cameraController.FrameBounds(boardView.FramingBounds);
             }
-        }
-
-        public void RestartCurrentLevel()
-        {
-            if (Session == null)
-            {
-                return;
-            }
-
-            if (dragController != null)
-            {
-                dragController.ReleaseActiveDrag();
-            }
-
-            Session.Restart();
         }
     }
 }

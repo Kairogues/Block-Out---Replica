@@ -29,8 +29,6 @@ namespace BlockOut.Unity
         private float _grabPlaneY;
         private Vector2 _grabOffsetBoard;
 
-        public bool InputBlockedByOverlay { get; set; }
-
         public void Initialize(Camera gameplayCamera, GameSession session, BoardView boardView)
         {
             CancelTracking(settleBlock: false);
@@ -47,7 +45,7 @@ namespace BlockOut.Unity
                 return;
             }
 
-            if (InputBlockedByOverlay || _session.IsInputLocked)
+            if (_session.IsInputLocked)
             {
                 if (_trackingMouse || _activeTouchId >= 0)
                 {
@@ -90,31 +88,42 @@ namespace BlockOut.Unity
 
         private void TryBeginPointerCapture()
         {
-            // Prefer single-finger touch when present
+            // Enforce single-finger touch: ignore secondary touches even if finger 1 is on empty space or UI
             Touchscreen touchscreen = Touchscreen.current;
             if (touchscreen != null)
             {
                 var touches = touchscreen.touches;
+                int activeTouchCount = 0;
+                TouchControl beganTouch = null;
+
                 for (int i = 0; i < touches.Count; i++)
                 {
                     TouchControl touch = touches[i];
-                    if (touch.phase.ReadValue() == TouchPhase.Began)
+                    TouchPhase phase = touch.phase.ReadValue();
+                    if (phase == TouchPhase.Began || phase == TouchPhase.Moved || phase == TouchPhase.Stationary)
                     {
-                        int touchId = touch.touchId.ReadValue();
-                        Vector2 screenPos = touch.position.ReadValue();
-
-                        if (IsPointerOverUi(touchId))
+                        activeTouchCount++;
+                        if (phase == TouchPhase.Began)
                         {
-                            return;
+                            beganTouch = touch;
                         }
+                    }
+                }
 
-                        if (TryCaptureCandidateBlock(screenPos))
+                if (activeTouchCount > 0)
+                {
+                    if (activeTouchCount == 1 && beganTouch != null)
+                    {
+                        int touchId = beganTouch.touchId.ReadValue();
+                        Vector2 screenPos = beganTouch.position.ReadValue();
+
+                        if (!IsPointerOverUi(touchId) && TryCaptureCandidateBlock(screenPos))
                         {
                             _activeTouchId = touchId;
                         }
-
-                        return;
                     }
+
+                    return;
                 }
             }
 
@@ -224,7 +233,6 @@ namespace BlockOut.Unity
 
                 if (!_session.TryBeginDrag(_candidateBlockId))
                 {
-                    // Cleanly refuse Frozen Blocks or locked sessions without movement or shake
                     CancelTracking(settleBlock: false);
                     return;
                 }
@@ -235,7 +243,7 @@ namespace BlockOut.Unity
 
             if (!_session.IsDragging || _session.ActiveDragBlockId != _candidateBlockId)
             {
-                CancelTracking(settleBlock: false);
+                CancelTracking(settleBlock: true);
                 return;
             }
 
@@ -246,6 +254,7 @@ namespace BlockOut.Unity
 
             Vector2 targetBoardPos = pointerBoardPos - _grabOffsetBoard;
             Vector2 currentBoardPos = _candidateBlockView.CurrentBoardPosition;
+            DragSweepConfig sweepConfig = new DragSweepConfig(maxSpeedCellsPerSec, maxSubStepCells, draggedHitboxSize);
 
             Vector2 nextBoardPos = BoardDragSweep.SweepTowardTarget(
                 _session.Board,
@@ -253,9 +262,7 @@ namespace BlockOut.Unity
                 currentBoardPos,
                 targetBoardPos,
                 Time.deltaTime,
-                maxSpeedCellsPerSec,
-                maxSubStepCells,
-                draggedHitboxSize,
+                sweepConfig,
                 OnSubStepSnapped,
                 ShouldContinueSweep);
 
@@ -292,21 +299,20 @@ namespace BlockOut.Unity
 
         private void CancelTracking(bool settleBlock)
         {
+            int blockId = _candidateBlockId;
             if (_isDragEngaged && _session != null)
             {
-                int blockId = _session.ActiveDragBlockId;
                 _session.EndDrag();
 
                 if (settleBlock &&
                     blockId >= 0 &&
-                    _session.Board.IsValidBlockId(blockId) &&
-                    !_session.Board.IsBlockExited(blockId) &&
+                    _session.TryGetActiveBlockAnchor(blockId, out Vector2Int validAnchor) &&
                     _boardView != null &&
                     _boardView.TryGetBlockView(blockId, out BlockView view) &&
                     view != null &&
                     !view.IsExited)
                 {
-                    view.SettleToAnchor(_session.Board.GetBlockAnchor(blockId), releaseSettleSeconds);
+                    view.SettleToAnchor(validAnchor, releaseSettleSeconds);
                 }
             }
 

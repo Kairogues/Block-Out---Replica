@@ -4,6 +4,25 @@ using UnityEngine;
 
 namespace BlockOut.Unity
 {
+    public readonly struct DragSweepConfig
+    {
+        public float MaxSpeedCellsPerSec { get; }
+        public float MaxSubStepCells { get; }
+        public float HitboxSize { get; }
+
+        public DragSweepConfig(float maxSpeedCellsPerSec, float maxSubStepCells, float hitboxSize)
+        {
+            MaxSpeedCellsPerSec = Mathf.Max(0f, maxSpeedCellsPerSec);
+            MaxSubStepCells = Mathf.Max(0.01f, maxSubStepCells);
+            HitboxSize = Mathf.Clamp(hitboxSize, 0.55f, 0.99f);
+        }
+
+        public static DragSweepConfig Default => new DragSweepConfig(
+            BoardDragSweep.DefaultMaxSpeedCellsPerSec,
+            BoardDragSweep.DefaultMaxSubStepCells,
+            BoardDragSweep.DefaultHitboxSize);
+    }
+
     /// <summary>
     /// Pure-math axis-separated continuous drag sweep directly against BoardState integer occupancy (ADR-0001).
     /// Zero Rigidbody or Unity Physics solver involvement.
@@ -14,6 +33,7 @@ namespace BlockOut.Unity
         public const float DefaultMaxSpeedCellsPerSec = 32f;
         public const float DefaultMaxSubStepCells = 0.25f;
         private const float ContactEpsilon = 1e-4f;
+        private const float BlockedProbeStep = 0.01f;
 
         public static Vector2 SweepTowardTarget(
             BoardState board,
@@ -21,9 +41,7 @@ namespace BlockOut.Unity
             Vector2 currentPos,
             Vector2 targetPos,
             float deltaTime,
-            float maxSpeedCellsPerSec,
-            float maxSubStepCells,
-            float hitboxSize,
+            DragSweepConfig config,
             Action<Vector2Int> onSubStepSnapped,
             Func<bool> shouldContinue)
         {
@@ -33,32 +51,44 @@ namespace BlockOut.Unity
             }
 
             float clampedDt = Mathf.Clamp(deltaTime, 0f, 0.1f);
-            float maxStepDist = Mathf.Max(0.01f, maxSubStepCells);
-            float clampedHitbox = Mathf.Clamp(hitboxSize, 0.55f, 0.99f);
+            float maxMove = config.MaxSpeedCellsPerSec * clampedDt;
+            float margin = (1f - config.HitboxSize) * 0.5f;
 
-            Vector2 totalDelta = targetPos - currentPos;
-            float maxMove = Mathf.Max(0f, maxSpeedCellsPerSec) * clampedDt;
+            Vector2 effectiveDelta = targetPos - currentPos;
 
-            if (maxMove > 0f)
+            // Zero out any axis currently flush-blocked against an obstacle before clamping Euclidean speed,
+            // so pushing past a Wall never steals speed from sliding along the unobstructed axis
+            // while keeping diagonal free-space speed strictly <= MaxSpeedCellsPerSec.
+            if (Mathf.Abs(effectiveDelta.x) > ContactEpsilon)
             {
-                // Clamp each axis independently so pushing past a Wall on one axis
-                // never steals speed budget from sliding smoothly along the unobstructed axis.
-                totalDelta.x = Mathf.Clamp(totalDelta.x, -maxMove, maxMove);
-                totalDelta.y = Mathf.Clamp(totalDelta.y, -maxMove, maxMove);
-            }
-            else
-            {
-                totalDelta = Vector2.zero;
+                float probeX = SweepAxis(board, blockId, currentPos.x, currentPos.y, Mathf.Sign(effectiveDelta.x) * BlockedProbeStep, margin, isX: true);
+                if (Mathf.Abs(probeX - currentPos.x) <= ContactEpsilon * 0.5f)
+                {
+                    effectiveDelta.x = 0f;
+                }
             }
 
-            float maxAxisDist = Mathf.Max(Mathf.Abs(totalDelta.x), Mathf.Abs(totalDelta.y));
-            int subSteps = Mathf.Max(1, Mathf.CeilToInt(maxAxisDist / maxStepDist));
+            if (Mathf.Abs(effectiveDelta.y) > ContactEpsilon)
+            {
+                float probeY = SweepAxis(board, blockId, currentPos.x, currentPos.y, Mathf.Sign(effectiveDelta.y) * BlockedProbeStep, margin, isX: false);
+                if (Mathf.Abs(probeY - currentPos.y) <= ContactEpsilon * 0.5f)
+                {
+                    effectiveDelta.y = 0f;
+                }
+            }
+
+            Vector2 totalDelta = maxMove > 0f
+                ? Vector2.ClampMagnitude(effectiveDelta, maxMove)
+                : Vector2.zero;
+
+            float dist = totalDelta.magnitude;
+            int subSteps = Mathf.Max(1, Mathf.CeilToInt(dist / config.MaxSubStepCells));
             Vector2 stepDelta = totalDelta / subSteps;
             Vector2 pos = currentPos;
 
             for (int i = 0; i < subSteps; i++)
             {
-                pos = StepSingle(board, blockId, pos, stepDelta, clampedHitbox);
+                pos = StepSingle(board, blockId, pos, stepDelta, config.HitboxSize);
 
                 Vector2Int snapped = new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y));
                 onSubStepSnapped?.Invoke(snapped);
@@ -90,63 +120,71 @@ namespace BlockOut.Unity
 
             if (Mathf.Abs(delta.x) >= Mathf.Abs(delta.y))
             {
-                px = SweepAxisX(board, blockId, px, py, delta.x, margin);
-                py = SweepAxisY(board, blockId, px, py, delta.y, margin);
+                px = SweepAxis(board, blockId, px, py, delta.x, margin, isX: true);
+                py = SweepAxis(board, blockId, px, py, delta.y, margin, isX: false);
             }
             else
             {
-                py = SweepAxisY(board, blockId, px, py, delta.y, margin);
-                px = SweepAxisX(board, blockId, px, py, delta.x, margin);
+                py = SweepAxis(board, blockId, px, py, delta.y, margin, isX: false);
+                px = SweepAxis(board, blockId, px, py, delta.x, margin, isX: true);
             }
 
             return new Vector2(px, py);
         }
 
-        private static float SweepAxisX(
+        private static float SweepAxis(
             BoardState board,
             int blockId,
             float px,
             float py,
-            float dx,
-            float margin)
+            float delta,
+            float margin,
+            bool isX)
         {
-            if (Mathf.Abs(dx) < 1e-6f)
+            float startPos = isX ? px : py;
+            if (Mathf.Abs(delta) < 1e-6f)
             {
-                return px;
+                return startPos;
             }
 
-            float targetX = px + dx;
+            float perpPos = isX ? py : px;
+            float targetPos = startPos + delta;
             int offsetCount = board.GetBlockOffsetCount(blockId);
 
-            if (dx > 0f)
+            if (delta > 0f)
             {
                 for (int i = 0; i < offsetCount; i++)
                 {
                     Vector2Int offset = board.GetBlockOffset(blockId, i);
-                    int minCy = Mathf.FloorToInt(py + offset.y + margin + ContactEpsilon);
-                    int maxCy = Mathf.FloorToInt(py + offset.y + 1f - margin - ContactEpsilon);
+                    int moveOffset = isX ? offset.x : offset.y;
+                    int perpOffset = isX ? offset.y : offset.x;
 
-                    float startRight = px + offset.x + 1f - margin;
-                    float endRight = targetX + offset.x + 1f - margin;
-                    int minCx = Mathf.FloorToInt(startRight - ContactEpsilon);
-                    int maxCx = Mathf.FloorToInt(endRight);
+                    int minPerp = Mathf.FloorToInt(perpPos + perpOffset + margin + ContactEpsilon);
+                    int maxPerp = Mathf.FloorToInt(perpPos + perpOffset + 1f - margin - ContactEpsilon);
 
-                    for (int cy = minCy; cy <= maxCy; cy++)
+                    float startLead = startPos + moveOffset + 1f - margin;
+                    float endLead = targetPos + moveOffset + 1f - margin;
+                    int minCell = Mathf.FloorToInt(startLead - ContactEpsilon);
+                    int maxCell = Mathf.FloorToInt(endLead);
+
+                    for (int perpCell = minPerp; perpCell <= maxPerp; perpCell++)
                     {
-                        for (int cx = minCx; cx <= maxCx; cx++)
+                        for (int moveCell = minCell; moveCell <= maxCell; moveCell++)
                         {
-                            if (cx < startRight - ContactEpsilon || cx >= endRight)
+                            if (moveCell < startLead - ContactEpsilon || moveCell >= endLead)
                             {
                                 continue;
                             }
 
+                            int cx = isX ? moveCell : perpCell;
+                            int cy = isX ? perpCell : moveCell;
                             if (board.IsSolidForBlock(cx, cy, blockId))
                             {
-                                float limitX = cx - offset.x - (1f - margin);
-                                if (limitX < targetX)
+                                float limit = moveCell - moveOffset - (1f - margin);
+                                if (limit < targetPos)
                                 {
-                                    targetX = limitX;
-                                    endRight = targetX + offset.x + 1f - margin;
+                                    targetPos = limit;
+                                    endLead = targetPos + moveOffset + 1f - margin;
                                 }
                                 break;
                             }
@@ -154,9 +192,9 @@ namespace BlockOut.Unity
                     }
                 }
 
-                if (targetX < px)
+                if (targetPos < startPos)
                 {
-                    targetX = px;
+                    targetPos = startPos;
                 }
             }
             else
@@ -164,31 +202,36 @@ namespace BlockOut.Unity
                 for (int i = 0; i < offsetCount; i++)
                 {
                     Vector2Int offset = board.GetBlockOffset(blockId, i);
-                    int minCy = Mathf.FloorToInt(py + offset.y + margin + ContactEpsilon);
-                    int maxCy = Mathf.FloorToInt(py + offset.y + 1f - margin - ContactEpsilon);
+                    int moveOffset = isX ? offset.x : offset.y;
+                    int perpOffset = isX ? offset.y : offset.x;
 
-                    float startLeft = px + offset.x + margin;
-                    float endLeft = targetX + offset.x + margin;
-                    int maxCx = Mathf.FloorToInt(startLeft + ContactEpsilon) - 1;
-                    int minCx = Mathf.FloorToInt(endLeft);
+                    int minPerp = Mathf.FloorToInt(perpPos + perpOffset + margin + ContactEpsilon);
+                    int maxPerp = Mathf.FloorToInt(perpPos + perpOffset + 1f - margin - ContactEpsilon);
 
-                    for (int cy = minCy; cy <= maxCy; cy++)
+                    float startLead = startPos + moveOffset + margin;
+                    float endLead = targetPos + moveOffset + margin;
+                    int maxCell = Mathf.FloorToInt(startLead + ContactEpsilon) - 1;
+                    int minCell = Mathf.FloorToInt(endLead);
+
+                    for (int perpCell = minPerp; perpCell <= maxPerp; perpCell++)
                     {
-                        for (int cx = maxCx; cx >= minCx; cx--)
+                        for (int moveCell = maxCell; moveCell >= minCell; moveCell--)
                         {
-                            float solidRight = cx + 1f;
-                            if (solidRight > startLeft + ContactEpsilon || solidRight <= endLeft)
+                            float solidUpperFace = moveCell + 1f;
+                            if (solidUpperFace > startLead + ContactEpsilon || solidUpperFace <= endLead)
                             {
                                 continue;
                             }
 
+                            int cx = isX ? moveCell : perpCell;
+                            int cy = isX ? perpCell : moveCell;
                             if (board.IsSolidForBlock(cx, cy, blockId))
                             {
-                                float limitX = solidRight - offset.x - margin;
-                                if (limitX > targetX)
+                                float limit = solidUpperFace - moveOffset - margin;
+                                if (limit > targetPos)
                                 {
-                                    targetX = limitX;
-                                    endLeft = targetX + offset.x + margin;
+                                    targetPos = limit;
+                                    endLead = targetPos + moveOffset + margin;
                                 }
                                 break;
                             }
@@ -196,116 +239,13 @@ namespace BlockOut.Unity
                     }
                 }
 
-                if (targetX > px)
+                if (targetPos > startPos)
                 {
-                    targetX = px;
+                    targetPos = startPos;
                 }
             }
 
-            return targetX;
-        }
-
-        private static float SweepAxisY(
-            BoardState board,
-            int blockId,
-            float px,
-            float py,
-            float dy,
-            float margin)
-        {
-            if (Mathf.Abs(dy) < 1e-6f)
-            {
-                return py;
-            }
-
-            float targetY = py + dy;
-            int offsetCount = board.GetBlockOffsetCount(blockId);
-
-            if (dy > 0f)
-            {
-                for (int i = 0; i < offsetCount; i++)
-                {
-                    Vector2Int offset = board.GetBlockOffset(blockId, i);
-                    int minCx = Mathf.FloorToInt(px + offset.x + margin + ContactEpsilon);
-                    int maxCx = Mathf.FloorToInt(px + offset.x + 1f - margin - ContactEpsilon);
-
-                    float startTop = py + offset.y + 1f - margin;
-                    float endTop = targetY + offset.y + 1f - margin;
-                    int minCy = Mathf.FloorToInt(startTop - ContactEpsilon);
-                    int maxCy = Mathf.FloorToInt(endTop);
-
-                    for (int cx = minCx; cx <= maxCx; cx++)
-                    {
-                        for (int cy = minCy; cy <= maxCy; cy++)
-                        {
-                            if (cy < startTop - ContactEpsilon || cy >= endTop)
-                            {
-                                continue;
-                            }
-
-                            if (board.IsSolidForBlock(cx, cy, blockId))
-                            {
-                                float limitY = cy - offset.y - (1f - margin);
-                                if (limitY < targetY)
-                                {
-                                    targetY = limitY;
-                                    endTop = targetY + offset.y + 1f - margin;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (targetY < py)
-                {
-                    targetY = py;
-                }
-            }
-            else
-            {
-                for (int i = 0; i < offsetCount; i++)
-                {
-                    Vector2Int offset = board.GetBlockOffset(blockId, i);
-                    int minCx = Mathf.FloorToInt(px + offset.x + margin + ContactEpsilon);
-                    int maxCx = Mathf.FloorToInt(px + offset.x + 1f - margin - ContactEpsilon);
-
-                    float startBottom = py + offset.y + margin;
-                    float endBottom = targetY + offset.y + margin;
-                    int maxCy = Mathf.FloorToInt(startBottom + ContactEpsilon) - 1;
-                    int minCy = Mathf.FloorToInt(endBottom);
-
-                    for (int cx = minCx; cx <= maxCx; cx++)
-                    {
-                        for (int cy = maxCy; cy >= minCy; cy--)
-                        {
-                            float solidTop = cy + 1f;
-                            if (solidTop > startBottom + ContactEpsilon || solidTop <= endBottom)
-                            {
-                                continue;
-                            }
-
-                            if (board.IsSolidForBlock(cx, cy, blockId))
-                            {
-                                float limitY = solidTop - offset.y - margin;
-                                if (limitY > targetY)
-                                {
-                                    targetY = limitY;
-                                    endBottom = targetY + offset.y + margin;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (targetY > py)
-                {
-                    targetY = py;
-                }
-            }
-
-            return targetY;
+            return targetPos;
         }
     }
 }

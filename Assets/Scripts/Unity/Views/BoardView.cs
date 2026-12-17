@@ -132,16 +132,8 @@ namespace BlockOut.Unity
 
             foreach (BlockColor blockColor in System.Enum.GetValues(typeof(BlockColor)))
             {
-                Material overrideMat = _palette != null ? _palette.GetMaterialOverride(blockColor) : null;
-                if (overrideMat != null)
-                {
-                    _blockColorMaterials[blockColor] = overrideMat;
-                }
-                else
-                {
-                    Color c = _palette != null ? _palette.GetColor(blockColor) : Color.white;
-                    _blockColorMaterials[blockColor] = CreateRuntimeMaterial(template, c, smoothness: 0.35f);
-                }
+                Color c = _palette != null ? _palette.GetColor(blockColor) : ColorPalette.GetFallbackColor(blockColor);
+                _blockColorMaterials[blockColor] = CreateRuntimeMaterial(template, c, smoothness: 0.35f);
             }
         }
 
@@ -153,17 +145,16 @@ namespace BlockOut.Unity
             int height = board.Height;
 
             Material template = ResolveBaseMaterial();
-            Color floorColor = _palette != null ? _palette.BoardFloorColor : new Color(0.12f, 0.14f, 0.18f, 1f);
-            Color cellColor = _palette != null ? _palette.CellSurfaceColor : new Color(0.16f, 0.19f, 0.24f, 1f);
-            Color wallColor = _palette != null ? _palette.WallColor : new Color(0.32f, 0.36f, 0.44f, 1f);
-            Color arrowColor = _palette != null ? _palette.GateArrowColor : Color.white;
+            Color floorColor = _palette != null ? _palette.BoardFloorColor : ColorPalette.DefaultBoardFloorColor;
+            Color cellColor = _palette != null ? _palette.CellSurfaceColor : ColorPalette.DefaultCellSurfaceColor;
+            Color wallColor = _palette != null ? _palette.WallColor : ColorPalette.DefaultWallColor;
+            Color arrowColor = _palette != null ? _palette.GateArrowColor : ColorPalette.DefaultGateArrowColor;
 
             Material floorMat = CreateRuntimeMaterial(template, floorColor, smoothness: 0.1f);
             Material cellMat = CreateRuntimeMaterial(template, cellColor, smoothness: 0.15f);
             Material wallMat = CreateRuntimeMaterial(template, wallColor, smoothness: 0.2f);
             Material arrowMat = CreateRuntimeMaterial(template, arrowColor, smoothness: 0.1f);
 
-            // Recessed floor base
             float floorSpanX = width + (OuterWallThickness + WallVisualInset) * 2f;
             float floorSpanZ = height + (OuterWallThickness + WallVisualInset) * 2f;
             CreateStaticBox(
@@ -172,22 +163,18 @@ namespace BlockOut.Unity
                 new Vector3(floorSpanX, FloorDepth, floorSpanZ),
                 floorMat);
 
-            // Playable open Cells & sparse interior Walls
             for (int y = 0; y < height; y++)
             {
                 for (int x = 0; x < width; x++)
                 {
                     if (board.IsWall(x, y))
                     {
-                        if (HasAdjacentOpenCell(board, x, y))
-                        {
-                            float wallSize = 1f - WallVisualInset * 2f;
-                            CreateStaticBox(
-                                $"Wall_{x}_{y}",
-                                new Vector3(x + 0.5f, WallHeight * 0.5f, y + 0.5f),
-                                new Vector3(wallSize, WallHeight, wallSize),
-                                wallMat);
-                        }
+                        float wallSize = 1f - WallVisualInset * 2f;
+                        CreateStaticBox(
+                            $"Wall_{x}_{y}",
+                            new Vector3(x + 0.5f, WallHeight * 0.5f, y + 0.5f),
+                            new Vector3(wallSize, WallHeight, wallSize),
+                            wallMat);
                     }
                     else
                     {
@@ -200,40 +187,34 @@ namespace BlockOut.Unity
                 }
             }
 
-            // Outer perimeter border Walls (inset outward by WallVisualInset so dragged Blocks kiss flush)
             float halfThick = OuterWallThickness * 0.5f;
             float outerExtentX = width + (OuterWallThickness + WallVisualInset) * 2f;
             float innerSpanZ = height + WallVisualInset * 2f;
 
-            // Top border (+Z)
             CreateStaticBox(
                 "BorderWall_Top",
                 new Vector3(width * 0.5f, WallHeight * 0.5f, height + WallVisualInset + halfThick),
                 new Vector3(outerExtentX, WallHeight, OuterWallThickness),
                 wallMat);
 
-            // Bottom border (-Z)
             CreateStaticBox(
                 "BorderWall_Bottom",
                 new Vector3(width * 0.5f, WallHeight * 0.5f, -WallVisualInset - halfThick),
                 new Vector3(outerExtentX, WallHeight, OuterWallThickness),
                 wallMat);
 
-            // Left border (-X)
             CreateStaticBox(
                 "BorderWall_Left",
                 new Vector3(-WallVisualInset - halfThick, WallHeight * 0.5f, height * 0.5f),
                 new Vector3(OuterWallThickness, WallHeight, innerSpanZ),
                 wallMat);
 
-            // Right border (+X)
             CreateStaticBox(
                 "BorderWall_Right",
                 new Vector3(width + WallVisualInset + halfThick, WallHeight * 0.5f, height * 0.5f),
                 new Vector3(OuterWallThickness, WallHeight, innerSpanZ),
                 wallMat);
 
-            // Gates rendered flush on boundary edges with crisp white outward indicator arrows
             IReadOnlyList<GateEntry> gates = level.Gates;
             if (gates != null)
             {
@@ -255,57 +236,24 @@ namespace BlockOut.Unity
             float gateHeight = WallHeight + 0.01f;
             float gateThickness = OuterWallThickness + 0.02f;
             float gateLength = gate.Span - 0.04f;
-            float offsetFromEdge = WallVisualInset + OuterWallThickness * 0.5f;
+            float outwardDist = 0.5f + WallVisualInset + OuterWallThickness * 0.5f;
 
-            Vector3 center;
-            Vector3 scale;
-            Vector3 arrowForward;
+            Vector2Int outwardStep = gate.OutwardDirection.ToOutwardStep();
+            Vector2Int spanStep = gate.OutwardDirection.ToSpanStep();
+            bool isVerticalGate = gate.OutwardDirection.IsVerticalGate();
 
-            switch (gate.OutwardDirection)
-            {
-                case GateDirection.Up:
-                    center = new Vector3(
-                        gate.AnchorCell.x + gate.Span * 0.5f,
-                        gateHeight * 0.5f,
-                        gate.AnchorCell.y + 1f + offsetFromEdge);
-                    scale = new Vector3(gateLength, gateHeight, gateThickness);
-                    arrowForward = Vector3.forward;
-                    break;
+            Vector2 anchorCenter = new Vector2(gate.AnchorCell.x + 0.5f, gate.AnchorCell.y + 0.5f);
+            Vector2 spanMidpoint = anchorCenter + new Vector2(spanStep.x, spanStep.y) * ((gate.Span - 1) * 0.5f);
+            Vector2 gateCenter2D = spanMidpoint + new Vector2(outwardStep.x, outwardStep.y) * outwardDist;
 
-                case GateDirection.Down:
-                    center = new Vector3(
-                        gate.AnchorCell.x + gate.Span * 0.5f,
-                        gateHeight * 0.5f,
-                        gate.AnchorCell.y - offsetFromEdge);
-                    scale = new Vector3(gateLength, gateHeight, gateThickness);
-                    arrowForward = Vector3.back;
-                    break;
-
-                case GateDirection.Left:
-                    center = new Vector3(
-                        gate.AnchorCell.x - offsetFromEdge,
-                        gateHeight * 0.5f,
-                        gate.AnchorCell.y + gate.Span * 0.5f);
-                    scale = new Vector3(gateThickness, gateHeight, gateLength);
-                    arrowForward = Vector3.left;
-                    break;
-
-                case GateDirection.Right:
-                    center = new Vector3(
-                        gate.AnchorCell.x + 1f + offsetFromEdge,
-                        gateHeight * 0.5f,
-                        gate.AnchorCell.y + gate.Span * 0.5f);
-                    scale = new Vector3(gateThickness, gateHeight, gateLength);
-                    arrowForward = Vector3.right;
-                    break;
-
-                default:
-                    return;
-            }
+            Vector3 center = new Vector3(gateCenter2D.x, gateHeight * 0.5f, gateCenter2D.y);
+            Vector3 scale = isVerticalGate
+                ? new Vector3(gateLength, gateHeight, gateThickness)
+                : new Vector3(gateThickness, gateHeight, gateLength);
+            Vector3 arrowForward = new Vector3(outwardStep.x, 0f, outwardStep.y);
 
             CreateStaticBox($"Gate_{gateIndex}_{gate.Color}", center, scale, gateMat);
 
-            // Outward white chevron marker on top face of the Gate (parented to unscaled _staticRoot to avoid non-uniform distortion)
             GameObject arrowRoot = new GameObject($"GateArrow_{gateIndex}");
             arrowRoot.transform.SetParent(_staticRoot, false);
             arrowRoot.transform.localPosition = new Vector3(center.x, gateHeight + 0.01f, center.z);
@@ -367,14 +315,6 @@ namespace BlockOut.Unity
             Vector3 center = (min + max) * 0.5f;
             Vector3 size = max - min;
             _framingBounds = new Bounds(transform.TransformPoint(center), size);
-        }
-
-        private static bool HasAdjacentOpenCell(BoardState board, int x, int y)
-        {
-            return (board.IsInBounds(x + 1, y) && !board.IsWall(x + 1, y)) ||
-                   (board.IsInBounds(x - 1, y) && !board.IsWall(x - 1, y)) ||
-                   (board.IsInBounds(x, y + 1) && !board.IsWall(x, y + 1)) ||
-                   (board.IsInBounds(x, y - 1) && !board.IsWall(x, y - 1));
         }
 
         private GameObject CreateStaticBox(string objName, Vector3 localPos, Vector3 localScale, Material material)

@@ -1,6 +1,6 @@
 using UnityEngine;
 
-namespace BlockOut.Unity
+namespace BlockOut.Logic
 {
     public enum BlockColor
     {
@@ -56,7 +56,7 @@ namespace BlockOut.Unity
             }
         }
 
-        public static bool IsVerticalExit(this GateDirection direction)
+        public static bool IsVerticalGate(this GateDirection direction)
         {
             return direction == GateDirection.Up || direction == GateDirection.Down;
         }
